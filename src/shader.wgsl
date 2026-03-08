@@ -47,13 +47,31 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     var voronoi_color = best;
-     
-    color = mix(color, voronoi_color, input.voronoi_progress);
 
+    var distance_to_center = sqrt(best_score); // a value like 0.1 is pretty good in the grand scheme
+    var badness =  clamp(distance_to_center * 5, 0, 0.5); // 0..1, 1=terrible 0=perfect
+    // badness determines at which point in the animation progress the animation should start.
+    // if it's 0.3, we start the animation at 0.3 and end it at 1.0
+    // so we need to scale and shift input progress (0.3=>0.0, 0.65=>0.5, 1.0=>1.0)
+    var voronoi_progress_shifted = transform_progress(input.voronoi_progress, badness);
+     
+    var final_progress = clamp(voronoi_progress_shifted, 0, 1);
+    // mix with red to see how terrible it looks
+    color = mix(color, voronoi_color, final_progress);
+
+    //color.x = distance_to_center;
     // keep it in sync with the cpu implementation
     var srgbcolor = oklab_to_linear_srgb(color);
 
     return vec4<f32>(srgbcolor.x, srgbcolor.y, srgbcolor.z, 1.0);
+}
+
+fn transform_progress(x: f32, badness: f32) -> f32 {
+    return ((x) - badness) * (1 / (1 - badness));
+}
+fn wobble(x: f32) -> f32 {
+    var wobble_factor = 0.0;
+    return sin(x * wobble_factor) / 2.0 + 1;
 }
 
 // keep it in sync with the cpu implementation

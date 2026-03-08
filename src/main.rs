@@ -106,6 +106,12 @@ struct App {
     pointers: HashMap<WlSeat, WlPointer>,
     layer_surfaces: Vec<OutputSurface>,
 }
+#[derive(Debug, PartialEq)]
+enum AnimationState {
+    Descending { last_time: Option<u32> },
+    Paused,
+    Ascending { last_time: Option<u32> },
+}
 
 struct OutputSurface {
     // must be first to be dropped before the Wayland surface
@@ -115,6 +121,71 @@ struct OutputSurface {
     width: u32,
     height: u32,
     voronoi_progress: f32,
+    animation_running: AnimationState,
+}
+
+const VORONOI_SPEED: f32 = 1000.;
+
+impl OutputSurface {
+    fn request_frame_if_necessary(&self, qh: &QueueHandle<App>) {
+        if self.animation_running != AnimationState::Paused {
+            self.layer_surface
+                .wl_surface()
+                .frame(qh, self.layer_surface.wl_surface().clone());
+        }
+    }
+
+    fn tick_animation(&mut self, new_time: u32) {
+        match self.animation_running {
+            AnimationState::Paused => {}
+            AnimationState::Descending { last_time: None } => {
+                self.animation_running = AnimationState::Descending {
+                    last_time: Some(new_time),
+                }
+            }
+            AnimationState::Ascending { last_time: None } => {
+                self.animation_running = AnimationState::Ascending {
+                    last_time: Some(new_time),
+                }
+            }
+            AnimationState::Ascending {
+                last_time: Some(last_time),
+            } => {
+                let delta_time = new_time - last_time;
+
+                self.voronoi_progress = f32::min(
+                    self.voronoi_progress + delta_time as f32 / VORONOI_SPEED,
+                    1.0,
+                );
+
+                if self.voronoi_progress >= 1.0 {
+                    self.animation_running = AnimationState::Paused;
+                } else {
+                    self.animation_running = AnimationState::Ascending {
+                        last_time: Some(new_time),
+                    };
+                }
+            }
+            AnimationState::Descending {
+                last_time: Some(last_time),
+            } => {
+                let delta_time = new_time - last_time;
+
+                self.voronoi_progress = f32::max(
+                    self.voronoi_progress - delta_time as f32 / VORONOI_SPEED,
+                    0.0,
+                );
+
+                if self.voronoi_progress <= 0.0 {
+                    self.animation_running = AnimationState::Paused;
+                } else {
+                    self.animation_running = AnimationState::Descending {
+                        last_time: Some(new_time),
+                    };
+                }
+            }
+        }
+    }
 }
 
 impl ProvidesRegistryState for App {
@@ -167,6 +238,7 @@ impl OutputHandler for App {
                     width: 0,
                     height: 0,
                     voronoi_progress: 0.0,
+                    animation_running: AnimationState::Paused,
                 });
             }
             Err(err) => error!(
@@ -231,11 +303,26 @@ impl CompositorHandler for App {
     fn frame(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &wayland_client::protocol::wl_surface::WlSurface,
-        _time: u32,
+        qh: &QueueHandle<Self>,
+        wl_surface: &wayland_client::protocol::wl_surface::WlSurface,
+        time: u32,
     ) {
-        dbg!("yeet");
+        let Some(surface) = self
+            .layer_surfaces
+            .iter_mut()
+            .find(|surface| surface.layer_surface.wl_surface() == wl_surface)
+        else {
+            return;
+        };
+
+        surface.tick_animation(time);
+        surface
+            .gpu
+            .set_voronoi_progress(&self.gpu, surface.voronoi_progress);
+        surface.request_frame_if_necessary(qh);
+        surface.gpu.draw(&self.gpu);
+
+        dbg!((&surface.animation_running, surface.voronoi_progress));
     }
 
     fn surface_enter(
@@ -371,7 +458,7 @@ impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _pointer: &wayland_client::protocol::wl_pointer::WlPointer,
         events: &[smithay_client_toolkit::seat::pointer::PointerEvent],
     ) {
@@ -419,22 +506,28 @@ impl PointerHandler for App {
                 PointerEventKind::Press {
                     button: BTN_RIGHT, ..
                 } => {
-                    surface.voronoi_progress = 1.0;
+                    surface.animation_running = AnimationState::Ascending { last_time: None };
 
                     surface
                         .gpu
                         .set_voronoi_progress(&self.gpu, surface.voronoi_progress);
+
+                    surface.request_frame_if_necessary(qh);
+
                     surface.gpu.draw(&self.gpu);
                 }
                 PointerEventKind::Release {
                     button: BTN_RIGHT, ..
                 }
                 | PointerEventKind::Leave { .. } => {
-                    surface.voronoi_progress = 0.0;
+                    surface.animation_running = AnimationState::Descending { last_time: None };
 
                     surface
                         .gpu
                         .set_voronoi_progress(&self.gpu, surface.voronoi_progress);
+
+                    surface.request_frame_if_necessary(qh);
+
                     surface.gpu.draw(&self.gpu);
                 }
                 _ => (),
