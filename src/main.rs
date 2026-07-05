@@ -1,5 +1,6 @@
 mod desktop;
 mod gpu;
+mod razer;
 
 use std::{
     collections::HashMap,
@@ -9,7 +10,7 @@ use std::{
 use eyre::{Context, Result, bail, eyre};
 use freedesktop_file_parser::EntryType;
 use log::{error, info, warn};
-use palette::Oklab;
+use palette::{IntoColor as _, Oklab};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
@@ -37,6 +38,7 @@ use wayland_client::{
 use crate::{
     desktop::DesktopEntries,
     gpu::{AppGpuState, SurfaceGpuState},
+    razer::ColorDeviceMessage,
 };
 
 fn main() -> Result<()> {
@@ -51,6 +53,13 @@ fn main() -> Result<()> {
         desktop_files.count(),
         now.elapsed()
     );
+
+    // It may or may not be possible to integrate zbus with calloop, but that would certainly be effort
+    let (send_color_device, recv_razer) = std::sync::mpsc::sync_channel(10);
+    std::thread::Builder::new()
+        .name("openrazer".into())
+        .spawn(|| razer::razer_thread(recv_razer))
+        .wrap_err("failed to spawn razer thread")?;
 
     let conn = Connection::connect_to_env().wrap_err("can't connect to Wayland socket")?;
 
@@ -73,6 +82,8 @@ fn main() -> Result<()> {
         gpu: AppGpuState::new(desktop_files.colors())?,
 
         desktop_files,
+        send_color_device,
+
         pointers: HashMap::new(),
         layer_surfaces: Vec::new(),
     };
@@ -103,6 +114,8 @@ struct App {
     gpu: AppGpuState,
 
     desktop_files: DesktopEntries,
+    send_color_device: std::sync::mpsc::SyncSender<ColorDeviceMessage>,
+
     pointers: HashMap<WlSeat, WlPointer>,
     layer_surfaces: Vec<OutputSurface>,
 }
@@ -384,17 +397,22 @@ impl PointerHandler for App {
                 return;
             };
 
+            let oklab = color_for_pixel(
+                event.position.0 as u32,
+                event.position.1 as u32,
+                surface.width,
+                surface.height,
+            );
+
+            let rgb: palette::Srgb = oklab.into_color();
+            let _ = self
+                .send_color_device
+                .try_send(ColorDeviceMessage::SetColor(rgb.into()));
+
             match event.kind {
                 PointerEventKind::Release {
                     button: BTN_LEFT, ..
                 } => {
-                    let oklab = color_for_pixel(
-                        event.position.0 as u32,
-                        event.position.1 as u32,
-                        surface.width,
-                        surface.height,
-                    );
-
                     let best_match = self.desktop_files.find_entry(oklab);
 
                     if let Some(best_match) = best_match
