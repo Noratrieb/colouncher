@@ -1,3 +1,5 @@
+//! Support for setting the color of razer mice to the currently hovered over color.
+
 use std::sync::mpsc;
 
 use eyre::Context;
