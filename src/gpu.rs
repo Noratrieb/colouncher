@@ -46,7 +46,7 @@ impl AppGpuState {
     pub fn new(
         desktop_colors: impl IntoIterator<Item = Oklab> + ExactSizeIterator,
     ) -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -89,10 +89,10 @@ impl AppGpuState {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
                 bind_group_layouts: &[
-                    &screen_size_bind_group_layout,
-                    &desktop_colors_bind_group_layout,
+                    Some(&screen_size_bind_group_layout),
+                    Some(&desktop_colors_bind_group_layout),
                 ],
-                push_constant_ranges: &[],
+                immediate_size: 0,
             });
 
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -126,7 +126,7 @@ impl AppGpuState {
                 alpha_to_coverage_enabled: false,
             },
             cache: None,
-            multiview: None,
+            multiview_mask: None,
         });
 
         let desktop_colors = desktop_colors
@@ -179,9 +179,9 @@ impl SurfaceGpuState {
             gpu_state
                 .instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+                    raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
                         NonNull::new(wayland_backend.display_ptr().cast()).unwrap(),
-                    )),
+                    ))),
                     raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(
                         NonNull::new(wl_surface.id().as_ptr().cast()).unwrap(),
                     )),
@@ -255,6 +255,7 @@ impl SurfaceGpuState {
             desired_maximum_frame_latency: 2,
             // Wayland is inherently a mailbox system.
             present_mode: wgpu::PresentMode::Mailbox,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         self.surface.configure(&gpu_state.device, &surface_config);
     }
@@ -269,12 +270,24 @@ impl SurfaceGpuState {
 
     pub fn draw(&self, gpu_state: &AppGpuState) {
         let surface_texture = match self.surface.get_current_texture() {
-            Ok(texture) => texture,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
-                self.configure(gpu_state);
-                self.surface.get_current_texture().unwrap()
+            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return;
             }
-            Err(e) => panic!("failed to acquire next swapchain texture: {e}"),
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Suboptimal(_)
+            | wgpu::CurrentSurfaceTexture::Lost => {
+                self.configure(gpu_state);
+                match self.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                    status => {
+                        panic!("unexpected CurrentSurfaceTexture after configure: {status:?}")
+                    }
+                }
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                panic!("unexpected wgpu::CurrentSurfaceTexture::Validation")
+            }
         };
 
         let texture_view: wgpu::TextureView = surface_texture
@@ -313,6 +326,6 @@ impl SurfaceGpuState {
         }
 
         gpu_state.queue.submit(Some(encoder.finish()));
-        surface_texture.present();
+        gpu_state.queue.present(surface_texture);
     }
 }

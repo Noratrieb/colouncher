@@ -93,7 +93,7 @@ fn main() -> Result<()> {
         .map_err(|err| eyre!("{:?}", err))
         .wrap_err("failed to register wayland event source")?;
 
-    let _ = sd_notify::notify(true, &[sd_notify::NotifyState::Ready]);
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
 
     loop {
         event_loop
@@ -419,6 +419,7 @@ impl PointerHandler for App {
                         && let EntryType::Application(app) = &best_match.file.entry.entry_type
                         && let Some(exec) = &app.exec
                     {
+                        dbg!(exec);
                         // lol terrible implementation that works well enough
                         // https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html
                         let exec = exec
