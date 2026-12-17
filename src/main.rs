@@ -421,7 +421,11 @@ impl PointerHandler for App {
                     {
                         // lol terrible implementation that works well enough
                         // https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html
-                        let exec = exec.replace("%U", "").replace("%F", "");
+                        let exec = exec
+                            .replace("%U", "")
+                            .replace("%F", "")
+                            .replace("%u", "")
+                            .replace("%f", "");
                         if exec.contains("%") {
                             warn!(
                                 "Trying to execute insuffiently substituded command-line, refusing: {}",
